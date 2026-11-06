@@ -80,7 +80,9 @@ export function NewFileDialog({
     setLoading(true);
     try {
       const fileExt = file.name.split(".").pop();
-      const fileName = `${projectId}/${Date.now()}.${fileExt}`;
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error("Debes iniciar sesión para subir imágenes");
+      const fileName = `${user.id}/${projectId}/${Date.now()}.${fileExt}`;
 
       const { error: uploadError } = await supabase.storage
         .from("project-assets")
@@ -88,9 +90,11 @@ export function NewFileDialog({
 
       if (uploadError) throw uploadError;
 
-      const { data: { publicUrl } } = supabase.storage
+      const { data: signed, error: signError } = await supabase.storage
         .from("project-assets")
-        .getPublicUrl(fileName);
+        .createSignedUrl(fileName, 60 * 60 * 24 * 365 * 10);
+      if (signError || !signed) throw signError ?? new Error("No se pudo generar el enlace");
+      const publicUrl = signed.signedUrl;
 
       // Save as reference image in project_files
       const refPath = `references/${file.name}`;
