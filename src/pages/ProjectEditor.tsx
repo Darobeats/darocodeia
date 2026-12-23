@@ -248,7 +248,6 @@ export default function ProjectEditor() {
           prompt: enhancedPrompt, 
           projectId: id, 
           promptId: promptData.id,
-          existingFiles: files.map(f => ({ path: f.file_path, content: f.content })),
           websiteContext: {
             url: scrapedData.url,
             markdown: scrapedData.markdown,
@@ -261,10 +260,16 @@ export default function ProjectEditor() {
 
       if (error) throw error;
 
+      const result = data?.accepted ? await waitForPrompt(promptData.id) : { status: "completed", response: null };
+
       await fetchPrompts();
       await fetchFiles();
-      
-      toast.success("Página duplicada correctamente");
+
+      if (result.status === "completed") {
+        toast.success("Página duplicada correctamente");
+      } else {
+        toast.error(result.response || "Error al duplicar la página");
+      }
     } catch (error) {
       console.error("Error duplicating page:", error);
       toast.error("Error al duplicar la página");
@@ -318,19 +323,44 @@ ${data.markdown.slice(0, 8000)}
       .map(f => ({ url: f.content || "", name: f.file_path }));
   };
 
-  const handleSendPrompt = async () => {
-    if (!promptInput.trim() || isGenerating || !user) return;
+  // Generation runs in the background on the server: wait until the prompt is finished.
+  const waitForPrompt = async (
+    promptId: string
+  ): Promise<{ status: string; response: string | null }> => {
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (Date.now() < deadline) {
+      const { data } = await supabase
+        .from("project_prompts")
+        .select("status, response")
+        .eq("id", promptId)
+        .maybeSingle();
+      if (data && data.status !== "processing") return data;
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+    return { status: "error", response: "La generación tardó demasiado. Intenta de nuevo con una petición más pequeña." };
+  };
+
+  // Ask the AI to fix the error that keeps the preview from rendering
+  const handleFixPreviewError = (errorMessage: string) => {
+    handleSendPrompt(
+      `Corrige el error que impide mostrar la vista previa, sin cambiar nada más del diseño ni del contenido:\n\n${errorMessage.slice(0, 1500)}`
+    );
+  };
+
+  const handleSendPrompt = async (directPrompt?: string) => {
+    const text = (directPrompt ?? promptInput).trim();
+    if (!text || isGenerating || !user) return;
 
     // Check if there's a URL - show preview instead of sending directly
-    const url = checkForUrl(promptInput);
+    const url = directPrompt ? null : checkForUrl(promptInput);
     if (url && !showUrlPreview) {
       setShowUrlPreview(true);
       analyzeUrl(url);
       return;
     }
 
-    const prompt = promptInput.trim();
-    setPromptInput("");
+    const prompt = text;
+    if (!directPrompt) setPromptInput("");
     setIsGenerating(true);
 
     // Get reference images
@@ -357,18 +387,23 @@ ${data.markdown.slice(0, 8000)}
           prompt, 
           projectId: id, 
           promptId: promptData.id,
-          existingFiles: files.map(f => ({ path: f.file_path, content: f.content })),
           referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
         },
       });
 
       if (error) throw error;
 
+      const result = data?.accepted ? await waitForPrompt(promptData.id) : { status: "completed", response: null };
+
       // Refresh data
       await fetchPrompts();
       await fetchFiles();
-      
-      toast.success("Código generado correctamente");
+
+      if (result.status === "completed") {
+        toast.success("Código generado correctamente");
+      } else {
+        toast.error(result.response || "Error al generar código");
+      }
     } catch (error) {
       console.error("Error generating code:", error);
       toast.error("Error al generar código");
@@ -723,6 +758,8 @@ ${data.markdown.slice(0, 8000)}
                 <LiveCodeEditor 
                   files={files} 
                   onFileChange={handleFileChange}
+                  onFixError={handleFixPreviewError}
+                  isFixing={isGenerating}
                 />
               )}
             </TabsContent>
@@ -846,7 +883,7 @@ ${data.markdown.slice(0, 8000)}
               disabled={isGenerating}
               className="flex-1"
             />
-            <Button onClick={handleSendPrompt} disabled={isGenerating || !promptInput.trim()}>
+            <Button onClick={() => handleSendPrompt()} disabled={isGenerating || !promptInput.trim()}>
               {isGenerating ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (

@@ -3,7 +3,8 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { AuthProvider } from "@/contexts/AuthContext";
+import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { shouldShowChat } from "@/lib/chatVisibility";
 import { LanguageProvider } from "@/i18n/LanguageContext";
 import AuthGuard from "@/components/auth/AuthGuard";
 import { ChatWidget } from "@/components/chat/ChatWidget";
@@ -27,10 +28,11 @@ import GitHubCallback from "./pages/GitHubCallback";
 
 const queryClient = new QueryClient();
 
-// Hides the floating chatbot on the embed viewer routes so embedded pages render clean
+// The chatbot is an internal tool: signed-in users only, and never over the embed viewer
 const ChatWidgetGate = () => {
   const location = useLocation();
-  if (location.pathname.startsWith("/view")) return null;
+  const { user } = useAuth();
+  if (!shouldShowChat(location.pathname, !!user)) return null;
   return <ChatWidget />;
 };
 

@@ -19,6 +19,8 @@ import {
   Save,
   Maximize2,
   Minimize2,
+  AlertTriangle,
+  Wand2,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -32,7 +34,9 @@ interface ProjectFile {
 interface LiveCodeEditorProps {
   files: ProjectFile[];
   onFileChange?: (filePath: string, content: string) => void;
-  onError?: (error: string) => void;
+  /** Called when the user asks the AI to fix the error that blocks the preview */
+  onFixError?: (error: string) => void;
+  isFixing?: boolean;
 }
 
 type ViewportSize = "desktop" | "tablet" | "mobile";
@@ -85,9 +89,20 @@ body {
 }
 `;
 
+  // Use the project's own index.html (fonts, meta, body classes) when it has a root node.
+  // Local script tags are removed: the preview mounts the app itself.
+  const projectHtml = files.find((f) => /^\/?(public\/)?index\.html$/.test(f.file_path));
+  if (projectHtml?.content && /id=["']root["']/.test(projectHtml.content)) {
+    sandpackFiles["/public/index.html"] = projectHtml.content.replace(
+      /<script\b[^>]*\bsrc=["'](?!https?:)[^"']*["'][^>]*>\s*<\/script>/gi,
+      ""
+    );
+  }
+
   let hasAppComponent = false;
   let appContent = "";
   let usesRouter = false;
+  const cssPaths: string[] = [];
 
   files.forEach((file) => {
     const path = file.file_path;
@@ -107,8 +122,9 @@ body {
       appContent = content;
       sandpackFiles["/App.tsx"] = content;
     } else if (sandpackPath.endsWith(".css")) {
-      // Merge CSS files
-      sandpackFiles["/styles.css"] += `\n/* ${path} */\n${content}`;
+      // Keep each stylesheet at its own path so imports like "./index.css" resolve
+      sandpackFiles[sandpackPath] = content;
+      if (sandpackPath !== "/styles.css") cssPaths.push(sandpackPath);
     } else if (
       sandpackPath.endsWith(".tsx") ||
       sandpackPath.endsWith(".jsx") ||
@@ -177,13 +193,15 @@ export default function App() {
     /BrowserRouter|HashRouter|MemoryRouter|createBrowserRouter|RouterProvider/.test(appContent);
   const needsRouterWrapper = usesRouter && !appCreatesRouter;
 
+  const cssImports = ["/styles.css", ...cssPaths].map((p) => `import ".${p}";`).join("\n");
+
   sandpackFiles["/index.tsx"] = needsRouterWrapper
     ? `
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
+${cssImports}
 import App from "./App";
-import "./styles.css";
 
 const root = createRoot(document.getElementById("root")!);
 root.render(
@@ -197,8 +215,8 @@ root.render(
     : `
 import React from "react";
 import { createRoot } from "react-dom/client";
+${cssImports}
 import App from "./App";
-import "./styles.css";
 
 const root = createRoot(document.getElementById("root")!);
 root.render(
@@ -220,6 +238,8 @@ function EditorWithSync({
   isFullscreen,
   setIsFullscreen,
   onFileChange,
+  onFixError,
+  isFixing,
 }: {
   viewport: ViewportSize;
   setViewport: (v: ViewportSize) => void;
@@ -228,6 +248,8 @@ function EditorWithSync({
   isFullscreen: boolean;
   setIsFullscreen: (v: boolean) => void;
   onFileChange?: (filePath: string, content: string) => void;
+  onFixError?: (error: string) => void;
+  isFixing?: boolean;
 }) {
   const { sandpack } = useSandpack();
   const { files } = sandpack;
@@ -394,6 +416,33 @@ function EditorWithSync({
         </div>
       </div>
 
+      {/* Error notice: the generated code has a problem that blocks the preview */}
+      {sandpack.error && (
+        <div
+          role="alert"
+          className="shrink-0 flex items-center justify-between gap-3 px-3 py-2 border-b border-destructive/40 bg-destructive/10 text-sm"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-destructive shrink-0" />
+            <span className="truncate">
+              La vista previa no se puede mostrar: hay un error en el código
+              {sandpack.error.path ? ` (${sandpack.error.path.replace(/^\//, "src/")})` : ""}.
+            </span>
+          </div>
+          {onFixError && (
+            <Button
+              size="sm"
+              className="h-7 text-xs shrink-0"
+              disabled={isFixing}
+              onClick={() => onFixError(sandpack.error?.message ?? "")}
+            >
+              <Wand2 className="w-3.5 h-3.5 mr-1" />
+              {isFixing ? "Corrigiendo..." : "Corregir con IA"}
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* Editor + Preview */}
       <div className="flex-1 min-h-0 h-0 flex overflow-hidden">
         {/* Code Editor */}
@@ -458,7 +507,8 @@ function EditorWithSync({
 export default function LiveCodeEditor({
   files,
   onFileChange,
-  onError,
+  onFixError,
+  isFixing,
 }: LiveCodeEditorProps) {
   const [viewport, setViewport] = useState<ViewportSize>("desktop");
   const [showConsole, setShowConsole] = useState(false);
@@ -499,6 +549,8 @@ export default function LiveCodeEditor({
           isFullscreen={isFullscreen}
           setIsFullscreen={setIsFullscreen}
           onFileChange={onFileChange}
+          onFixError={onFixError}
+          isFixing={isFixing}
         />
       </SandpackProvider>
     </div>
