@@ -2,20 +2,19 @@ import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { corsHeaders } from "npm:@supabase/supabase-js@2/cors";
 import { z } from "npm:zod@3.23.8";
 import {
-  streamChatCompletion,
+  streamResponse,
   PaymentRequiredError,
   RateLimitError,
-  type GeminiChatMessage,
+  type ResponsesInputItem,
 } from "npm:@lovable.dev/ai-gateway@0.3.8";
 import type {} from "../_shared/ai-gateway/models.d.ts";
+import { buildCodeRequest } from "./modelRequest.ts";
 import {
   checkFiles,
   formatIssues,
   PREVIEW_PACKAGES,
   type CodeFile,
 } from "../_shared/codeCheck.ts";
-
-const MODEL = "google/gemini-3.8-flash";
 
 const MAX_CONTEXT_FILES = 150;
 const MAX_CHARS_PER_FILE = 24_000;
@@ -106,15 +105,17 @@ function sanitizeFiles(input: unknown): CodeFile[] {
 }
 
 /** Streams one model call to its end and returns the full text. */
-async function callModel(messages: GeminiChatMessage[]): Promise<string> {
-  const stream = await streamChatCompletion({
-    model: MODEL,
-    messages,
-    response_format: { type: "json_object" },
-  });
+async function callModel(messages: ResponsesInputItem[]): Promise<string> {
+  const stream = await streamResponse(buildCodeRequest(messages));
   let text = "";
   for await (const event of stream) {
-    text += event.choices?.[0]?.delta?.content ?? "";
+    if (event.type === "response.output_text.delta") text += event.delta;
+    if (event.type === "response.refusal.delta") {
+      throw new Error("La IA no pudo atender esta petición. Revisa las instrucciones e intenta de nuevo.");
+    }
+    if (event.type === "response.incomplete") {
+      throw new Error("La IA no pudo completar la generación. No se guardaron cambios incompletos.");
+    }
   }
   return text;
 }
@@ -260,18 +261,19 @@ QUALITY BAR:
 OUTPUT: respond with ONE valid JSON object and nothing else:
 {"response": "<short explanation in Spanish of what you built or changed>", "files": [{"path": "src/components/Navbar.tsx", "content": "<full file content>"}]}${filesContext}${formatWebsiteContext(body.websiteContext)}`;
 
-    const userContent: GeminiChatMessage["content"] =
+    const userContent =
       images.length > 0
         ? [
-            { type: "text", text: prompt },
+            { type: "input_text" as const, text: prompt },
             ...images.map((img) => ({
-              type: "image_url" as const,
-              image_url: { url: img.url },
+              type: "input_image" as const,
+              image_url: img.url,
+              detail: "auto" as const,
             })),
           ]
         : prompt;
 
-    const baseMessages: GeminiChatMessage[] = [
+    const baseMessages: ResponsesInputItem[] = [
       { role: "system", content: systemPrompt },
       { role: "user", content: userContent },
     ];
